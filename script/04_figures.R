@@ -8,6 +8,7 @@
 ## Usage (from final_script/):
 ##   Rscript 04_figures.R                   # published tables in csv/
 ##   Rscript 04_figures.R output/outcomes   # tables you regenerated with 03
+##   Rscript 04_figures.R ../data ../output/figures   # input dir, figure dir
 ##
 ## Input files (<community>_<experiment>_outcome.csv):
 ##   SFR = switcher + fermenter + respirer, SR = switcher + respirer,
@@ -35,6 +36,7 @@ theme_set(theme_cowplot())
 
 args   <- commandArgs(trailingOnly = TRUE)
 IN_DIR <- if (length(args) >= 1) args[1] else CSV_DIR
+if (length(args) >= 2) FIG_DIR <- args[2]
 dir.create(FIG_DIR, recursive = TRUE, showWarnings = FALSE)
 
 ## Regimes shown in the main-text panels and in Fig S10
@@ -71,14 +73,23 @@ read_outcome <- function(set) {
     return(NULL)
   }
   d <- read.csv(f)
-  d$stable <- factor(d$stable, levels = c(TRUE, FALSE))
+  ## Reruns are appended to the end of a table; keep only the last row for each
+  ## parameter combination so a rerun replaces the original run.
+  keys <- intersect(c("cost_growth", "cost_yield", "cost", "switch_slope",
+                      "switch_max", "pulse", "freq"), names(d))
+  dup <- duplicated(d[keys], fromLast = TRUE)
+  if (any(dup)) {
+    message(set, ": ", sum(dup), " duplicated runs replaced by the later (rerun) row")
+    d <- d[!dup, ]
+  }
+  d$stable <- as.logical(d$stable)
   d
 }
 
 ## Tile plot of outcomes.
 ##   size = "big"   supplement: every regime in the table, text size 22
 ##   size = "small" main text: SMALL_PULSES x SMALL_FREQS, text size 20
-##   show_unstable: draw runs without a periodic steady state semi-transparent
+##   show_unstable: mark runs without a periodic steady state with a small grey dot
 outcome_plot <- function(d, x, y, size = c("big", "small"), axis_text = NULL,
                          facet = TRUE, show_unstable = FALSE) {
   size <- match.arg(size)
@@ -86,16 +97,18 @@ outcome_plot <- function(d, x, y, size = c("big", "small"), axis_text = NULL,
   text_size <- if (size == "big") 22 else 20
   if (is.null(axis_text)) axis_text <- if (size == "big") 11 else 15
 
-  aes_map <- if (show_unstable) {
-    aes(x = .data[[x]], y = .data[[y]], fill = outcome, alpha = stable)
-  } else {
-    aes(x = .data[[x]], y = .data[[y]], fill = outcome)
+  p <- ggplot(d, aes(x = .data[[x]], y = .data[[y]], fill = outcome)) +
+    geom_tile(colour = "white", linewidth = 0.05)
+  unstable <- d[!d$stable, ]
+  if (show_unstable && nrow(unstable) > 0) {
+    p <- p +
+      geom_point(data = unstable, inherit.aes = FALSE,
+                 aes(x = .data[[x]], y = .data[[y]]),
+                 colour = "grey35", size = 0.5, shape = 16)
   }
-
-  p <- ggplot(d, aes_map) +
-    geom_tile(colour = "white", linewidth = 0.05) +
+  p <- p +
     scale_fill_manual(breaks = names(OUTCOME_COLOURS), values = OUTCOME_COLOURS,
-                      labels = OUTCOME_LABELS) +
+                      labels = OUTCOME_LABELS, guide = guide_legend(order = 1)) +
     labs(x = AXIS_LABELS[[x]], y = AXIS_LABELS[[y]]) +
     theme_cowplot() +
     theme(axis.text    = element_text(size = axis_text),
@@ -104,9 +117,6 @@ outcome_plot <- function(d, x, y, size = c("big", "small"), axis_text = NULL,
           legend.text  = element_text(size = text_size),
           legend.title = element_blank(),
           strip.background = element_rect(fill = NA, colour = "black", linewidth = 1))
-  if (show_unstable) {
-    p <- p + scale_alpha_manual(values = c("TRUE" = 1, "FALSE" = 0.4), guide = "none")
-  }
   if (facet) p <- p + facet_grid(pulse ~ freq)
   p
 }
@@ -114,7 +124,12 @@ outcome_plot <- function(d, x, y, size = c("big", "small"), axis_text = NULL,
 save_fig <- function(p, file, width, height) {
   if (is.null(p)) return(invisible(NULL))
   out <- file.path(FIG_DIR, file)
-  ggsave(out, plot = p, width = width, height = height, units = "in", dpi = 300)
+  ## Render to a temp file first, then copy: writing straight into a synced
+  ## folder (OneDrive) can fail with "dev.off(): write failed".
+  tmp <- tempfile(fileext = paste0(".", tools::file_ext(file)))
+  ggsave(tmp, plot = p, width = width, height = height, units = "in", dpi = 300)
+  if (!file.copy(tmp, out, overwrite = TRUE)) stop("Could not write ", out)
+  unlink(tmp)
   message("Saved: ", out)
 }
 
@@ -125,40 +140,39 @@ plot_set <- function(set, ...) {
 
 ## ---- Main text -----------------------------------------------------------------
 ## Fig 2: costs of the two switcher states (3 species)
-fig2 <- plot_set("SFR_cost", "cost_growth", "cost_yield", size = "small")
-save_fig(fig2, "Fig2.pdf", 12, 8)
+fig2 <- plot_set("SFR_cost", "cost_growth", "cost_yield", size = "small", show_unstable = TRUE)
+save_fig(fig2, "Fig2_SFR_cost.pdf", 12, 8)
 
 ## Fig 3: (A) switching slope, (B) maximum switching rate (3 species)
 horizontal_legend <- theme(legend.direction = "horizontal", legend.box = "horizontal",
                            legend.justification = "center", legend.box.just = "center")
-fig3a <- plot_set("SFR_slope", "cost", "switch_slope", size = "small")
-fig3b <- plot_set("SFR_max",   "cost", "switch_max",   size = "small")
+fig3a <- plot_set("SFR_slope", "cost", "switch_slope", size = "small", show_unstable = TRUE)
+fig3b <- plot_set("SFR_max",   "cost", "switch_max",   size = "small", show_unstable = TRUE)
 if (!is.null(fig3a) && !is.null(fig3b)) {
   fig3 <- ggarrange(fig3a + horizontal_legend, fig3b + horizontal_legend,
-                    labels = c("(A)", "(B)"), ncol = 2, nrow = 1,
-                    font.label = list(size = 24),
+                    ncol = 2, nrow = 1,
                     common.legend = TRUE, legend = "bottom")
-  save_fig(fig3, "Fig3.pdf", 18, 8)
+  save_fig(fig3, "Fig3_SFR_slope_SFR_max.pdf", 18, 8)
 }
 
 ## ---- Supplement: all fluctuation regimes ------------------------------------------
-## Slope and max panels show runs without a periodic steady state at 40% opacity.
+## All panels mark runs without a periodic steady state with a grey dot.
 supp <- list(
-  # file          CSV set      x              y               axis text  unstable
-  list("FigS1.pdf", "SFR_cost",  "cost_growth", "cost_yield",   8,  FALSE),
-  list("FigS2.pdf", "SFR_slope", "cost",        "switch_slope", 11, TRUE),
-  list("FigS3.pdf", "SFR_max",   "cost",        "switch_max",   11, TRUE),
-  list("FigS4.pdf", "SR_cost",   "cost_growth", "cost_yield",   8,  FALSE),
-  list("FigS5.pdf", "SR_slope",  "cost",        "switch_slope", 11, TRUE),
-  list("FigS6.pdf", "SR_max",    "cost",        "switch_max",   11, TRUE),
-  list("FigS7.pdf", "SF_cost",   "cost_growth", "cost_yield",   8,  FALSE),
-  list("FigS8.pdf", "SF_slope",  "cost",        "switch_slope", 11, TRUE),
-  list("FigS9.pdf", "SF_max",    "cost",        "switch_max",   11, TRUE)
+  # figure        CSV set      x              y               axis text  unstable
+  list("FigS1",     "SFR_cost",  "cost_growth", "cost_yield",   8,  TRUE),
+  list("FigS2",     "SFR_slope", "cost",        "switch_slope", 11, TRUE),
+  list("FigS3",     "SFR_max",   "cost",        "switch_max",   11, TRUE),
+  list("FigS4",     "SR_cost",   "cost_growth", "cost_yield",   8,  TRUE),
+  list("FigS5",     "SR_slope",  "cost",        "switch_slope", 11, TRUE),
+  list("FigS6",     "SR_max",    "cost",        "switch_max",   11, TRUE),
+  list("FigS7",     "SF_cost",   "cost_growth", "cost_yield",   8,  TRUE),
+  list("FigS8",     "SF_slope",  "cost",        "switch_slope", 11, TRUE),
+  list("FigS9",     "SF_max",    "cost",        "switch_max",   11, TRUE)
 )
 for (s in supp) {
   p <- plot_set(s[[2]], s[[3]], s[[4]], size = "big", axis_text = s[[5]],
                 show_unstable = s[[6]])
-  save_fig(p, s[[1]], 15, 20)
+  save_fig(p, paste0(s[[1]], "_", s[[2]], ".pdf"), 15, 20)  # e.g. FigS1_SFR_cost.pdf
 }
 
 ## Fig S10: fermenter vs respirer only
@@ -166,5 +180,5 @@ fr <- read_outcome("FR")
 if (!is.null(fr)) {
   fr <- fr[fr$freq %in% FR_FREQS & fr$pulse %in% FR_PULSES, ]
   save_fig(outcome_plot(fr, "freq", "pulse", size = "big", facet = FALSE),
-           "FigS10.pdf", 10, 10)
+           "FigS10_FR.pdf", 10, 10)
 }

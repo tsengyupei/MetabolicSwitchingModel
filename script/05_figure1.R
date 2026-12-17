@@ -78,7 +78,6 @@ p_resp <- ggplot(percap, aes(x = resconc, y = value)) +
   theme(axis.text = element_text(size = 15), axis.title = element_text(size = 22),
         legend.position = "none")
 
-fig1 <- ggarrange(p_resp, p_dyn, labels = c("(A)", "(B)"), ncol = 2, nrow = 1,
-                  font.label = list(size = 24))
+fig1 <- ggarrange(p_resp, p_dyn, ncol = 2, nrow = 1)
 ggsave(file.path(FIG_DIR, "Fig1.pdf"), fig1, width = 14, height = 8, units = "in", dpi = 300)
 message("Saved: ", file.path(FIG_DIR, "Fig1.pdf"))
